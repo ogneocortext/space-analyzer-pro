@@ -1,5 +1,31 @@
 # [Unreleased]
 
+## Deletion-impact preview: verified hardlink detection
+
+### Added
+- **Real NTFS hardlink detection** in `file_relations::analyze_file_dependencies`.
+  The target's file identity (`dwVolumeSerialNumber` + 64-bit `nFileIndex` via
+  `CreateFileW`/`GetFileInformationByHandle`, Windows-only) is compared against
+  every same-size sibling — a match is a *verified* hardlink, not a guess.
+  `hardlink_count` is now `nNumberOfLinks - 1` (other names for the same
+  data, across all directories), `hardlink_files` lists the verified
+  same-directory links, and the summary reports both plus a "space is only
+  reclaimed when the LAST link is deleted" note. Same-size+same-mtime
+  siblings that fail the identity check remain `potential_duplicate_count`
+  heuristic candidates. Non-Windows builds degrade gracefully to the
+  heuristic only.
+- Duplicates-page impact panel gains a **"Hardlinks"** stat card (verified
+  count), and the related-files list shows verified hardlinks before
+  context siblings.
+
+### Verified
+- Test tree with 2 real hardlinks + 1 copy + 1 same-stem + 15 noise siblings:
+  `hardlink_count: 2`, both hardlinks in `hardlink_files`, the copy correctly
+  stays a `potential_duplicate`, `total_related: 4`, impact MEDIUM.
+- `cargo test --lib file_relations` 4/4 ✅ (test now creates a real
+  `fs::hard_link` and asserts verified classification); `dotnet build` 0
+  errors ✅; clippy clean.
+
 ## Deletion-impact preview: honest impact, one implementation
 
 ### Fixed

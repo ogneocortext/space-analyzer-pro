@@ -72,8 +72,9 @@
                             <StackPanel Spacing="{StaticResource Space.MD}">
                                 <TextBlock Text="Impact Summary" Style="{StaticResource Type.CardTitle}"/>
                                 <TextBlock Text="{x:Bind VM.ImpactSummary, Mode=OneWay}" Style="{StaticResource Type.Body}" TextWrapping="Wrap"/>
-                                <Grid ColumnSpacing="{StaticResource Space.XXL}">
+                                <Grid ColumnSpacing="{StaticResource Space.LG}">
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
@@ -100,8 +101,12 @@
                                         <TextBlock Text="{x:Bind VM.ImpactDuplicateCount, Mode=OneWay}" Style="{StaticResource Type.StatValue}"/>
                                         <TextBlock Text="Dupes?" Style="{StaticResource Type.StatLabel}"/>
                                     </StackPanel>
+                                    <StackPanel Grid.Column="5" Spacing="{StaticResource Space.XS}">
+                                        <TextBlock Text="{x:Bind VM.ImpactHardlinkCount, Mode=OneWay}" Style="{StaticResource Type.StatValue}"/>
+                                        <TextBlock Text="Hardlinks" Style="{StaticResource Type.StatLabel}"/>
+                                    </StackPanel>
                                 </Grid>
-                                <ItemsRepeater ItemsSource="{x:Bind VM.ImpactSiblingFiles, Mode=OneWay}" Margin="0,8,0,0">
+                                <ItemsRepeater ItemsSource="{x:Bind VM.ImpactRelatedFiles, Mode=OneWay}" Margin="0,8,0,0">
                                     <ItemsRepeater.Layout>
                                         <StackLayout Orientation="Vertical" Spacing="{StaticResource Space.XS}"/>
                                     </ItemsRepeater.Layout>

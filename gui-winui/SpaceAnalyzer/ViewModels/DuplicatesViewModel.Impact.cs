@@ -30,7 +30,8 @@ public partial class DuplicatesViewModel
             OnPropertyChanged(nameof(ImpactSiblingCount));
             OnPropertyChanged(nameof(ImpactSymlinkSourceCount));
             OnPropertyChanged(nameof(ImpactDuplicateCount));
-            OnPropertyChanged(nameof(ImpactSiblingFiles));
+            OnPropertyChanged(nameof(ImpactHardlinkCount));
+            OnPropertyChanged(nameof(ImpactRelatedFiles));
         }
     }
     public bool HasImpact => _impactReport != null;
@@ -40,11 +41,22 @@ public partial class DuplicatesViewModel
     public int ImpactSiblingCount => _impactReport?.SiblingFiles.Count ?? 0;
     public int ImpactSymlinkSourceCount => _impactReport?.SymlinkSources.Count ?? 0;
     public int ImpactDuplicateCount => (int)(_impactReport?.PotentialDuplicateCount ?? 0);
-    // Siblings are context only — cap the list so a crowded directory does
-    // not render hundreds of rows. Potential duplicates still appear via the
-    // Dupes? stat card and the summary text.
-    public List<RelatedFile> ImpactSiblingFiles =>
-        (_impactReport?.SiblingFiles ?? new List<RelatedFile>()).Take(50).ToList();
+    public int ImpactHardlinkCount => (int)(_impactReport?.HardlinkCount ?? 0);
+
+    // Verified hardlinks first (most important), then context siblings —
+    // capped so a crowded directory does not render hundreds of rows.
+    public List<RelatedFile> ImpactRelatedFiles
+    {
+        get
+        {
+            var report = _impactReport;
+            if (report == null) return new List<RelatedFile>();
+            return report.HardlinkFiles
+                .Concat(report.SiblingFiles)
+                .Take(50)
+                .ToList();
+        }
+    }
 
     private bool _isAnalyzingImpact;
     public bool IsAnalyzingImpact

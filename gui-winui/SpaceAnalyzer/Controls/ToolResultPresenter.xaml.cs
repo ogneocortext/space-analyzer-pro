@@ -365,6 +365,7 @@ public sealed partial class ToolResultPresenter : UserControl
         // Shape: Rust file_relations::DependencyReport (via `dependencies` CLI)
         var path = root.TryGetProperty("target_path", out var p) ? p.GetString() ?? "" : "";
         var sizeBytes = root.TryGetProperty("target_size", out var s) ? s.GetUInt64() : 0;
+        var hardlinks = root.TryGetProperty("hardlink_count", out var hc) ? hc.GetUInt64() : 0;
         var dupes = root.TryGetProperty("potential_duplicate_count", out var d) ? d.GetUInt64() : 0;
         var sameStem = TryGetArrayLength(root, "same_stem_files");
         var siblings = TryGetArrayLength(root, "sibling_files");
@@ -373,6 +374,8 @@ public sealed partial class ToolResultPresenter : UserControl
 
         var stats = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
         stats.Children.Add(CreateStatBadge($"{sizeBytes / 1048576.0:F1}", "MB"));
+        if (hardlinks > 0)
+            stats.Children.Add(CreateStatBadge($"{hardlinks}", "hardlinks"));
         if (dupes > 0)
             stats.Children.Add(CreateStatBadge($"{dupes}", "duplicates?"));
         if (sameStem > 0)

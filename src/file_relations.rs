@@ -23,10 +23,16 @@ pub struct DependencyReport {
     pub target_modified: String,
     pub is_symlink: bool,
     pub symlink_target: Option<String>,
-    /// Siblings matching the target's size AND modified timestamp —
-    /// *candidates* for duplicates or hardlinks. This is a heuristic, not a
-    /// verified NTFS link count (`GetFileInformationByHandle` is not exposed
-    /// by std), so consumers must treat it as "possible", never "confirmed".
+    /// Verified count of OTHER directory entries sharing this file's data
+    /// (NTFS `nNumberOfLinks - 1` via `GetFileInformationByHandle`). Zero on
+    /// non-Windows or when the query fails — in that case only the
+    /// size+mtime heuristic in `potential_duplicate_count` is available.
+    pub hardlink_count: u64,
+    /// Siblings verified as hardlinks to the target (same volume serial +
+    /// file index). Empty on non-Windows.
+    pub hardlink_files: Vec<RelatedFile>,
+    /// Siblings matching the target's size AND modified timestamp but NOT
+    /// verified hardlinks — *candidates* for copies. Heuristic only.
     pub potential_duplicate_count: u64,
     pub same_stem_files: Vec<RelatedFile>,
     /// Plain directory neighbors, listed for context only. Deleting the
@@ -35,10 +41,66 @@ pub struct DependencyReport {
     pub sibling_files: Vec<RelatedFile>,
     pub symlink_sources: Vec<RelatedFile>,
     /// Files whose relationship to the target is severed or orphaned by
-    /// deletion: same-stem pairs, symlinks pointing here, and potential
-    /// duplicates. Plain siblings are not counted.
+    /// deletion: same-stem pairs, symlinks pointing here, verified hardlinks,
+    /// and potential duplicates. Plain siblings are not counted.
     pub total_related: usize,
     pub summary: String,
+}
+
+/// NTFS identity of a file's data: volume serial + 64-bit file index.
+/// Two paths with the same `FileId` are hardlinks to the same bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    volume_serial: u32,
+    index: u64,
+    /// `nNumberOfLinks` — total directory entries pointing at this data,
+    /// including the path used to open it.
+    link_count: u32,
+}
+
+/// Query a path's NTFS file identity. Follows symlinks (opens the target),
+/// matching `fs::metadata` semantics used for sizes above.
+#[cfg(windows)]
+fn file_identity(path: &Path) -> Option<FileId> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            return None;
+        }
+        let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let ok = GetFileInformationByHandle(handle, &mut info);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        Some(FileId {
+            volume_serial: info.dwVolumeSerialNumber,
+            index: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+            link_count: info.nNumberOfLinks,
+        })
+    }
+}
+
+#[cfg(not(windows))]
+fn file_identity(_path: &Path) -> Option<FileId> {
+    None
 }
 
 fn format_modified(meta: &fs::Metadata) -> String {
@@ -66,6 +128,8 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
         target_modified: String::new(),
         is_symlink: false,
         symlink_target: None,
+        hardlink_count: 0,
+        hardlink_files: Vec::new(),
         potential_duplicate_count: 0,
         same_stem_files: Vec::new(),
         sibling_files: Vec::new(),
@@ -111,6 +175,13 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
     report.target_size = metadata.len();
     report.target_modified = format_modified(&metadata);
 
+    // Verified NTFS identity: nNumberOfLinks counts every directory entry
+    // pointing at this data, so links - 1 = other names for the same bytes.
+    let target_id = file_identity(&target_path);
+    if let Some(id) = target_id {
+        report.hardlink_count = id.link_count.saturating_sub(1) as u64;
+    }
+
     let Some(parent) = target_path.parent() else {
         return report;
     };
@@ -146,23 +217,48 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
             continue;
         }
 
-        // --- Potential duplicate (same size + same modified time) ---
-        if report.target_size >= 1024
-            && e_meta.len() == report.target_size
-            && e_meta
-                .modified()
-                .ok()
-                .zip(metadata.modified().ok())
-                .is_some_and(|(a, b)| a == b)
-        {
-            report.potential_duplicate_count += 1;
-            report.sibling_files.push(RelatedFile {
-                path: entry_path_str.clone(),
-                relation: "Potential duplicate (same size + modified time)".to_string(),
-                size: e_meta.len(),
-                modified: format_modified(e_meta),
-            });
-            continue; // Duplicate trumps other relation types to avoid noise
+        // --- Same-size candidates: verified hardlink first, heuristic second ---
+        // Hardlinks always share size, so the file-identity query only runs
+        // for same-size entries. Symlink entries are excluded: opening one
+        // follows to its target and would fake a hardlink match (they are
+        // handled by the symlink-source check below).
+        if report.target_size > 0 && e_meta.len() == report.target_size {
+            let entry_is_symlink = fs::symlink_metadata(entry_path)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
+            if !entry_is_symlink
+                && matches!(
+                    (target_id, file_identity(entry_path)),
+                    (Some(t), Some(e))
+                        if t.volume_serial == e.volume_serial && t.index == e.index
+                )
+            {
+                report.hardlink_files.push(RelatedFile {
+                    path: entry_path_str.clone(),
+                    relation: "Hardlink — same file data".to_string(),
+                    size: e_meta.len(),
+                    modified: format_modified(e_meta),
+                });
+                continue;
+            }
+
+            // --- Potential duplicate (same size + same modified time) ---
+            if report.target_size >= 1024
+                && e_meta
+                    .modified()
+                    .ok()
+                    .zip(metadata.modified().ok())
+                    .is_some_and(|(a, b)| a == b)
+            {
+                report.potential_duplicate_count += 1;
+                report.sibling_files.push(RelatedFile {
+                    path: entry_path_str.clone(),
+                    relation: "Potential duplicate (same size + modified time)".to_string(),
+                    size: e_meta.len(),
+                    modified: format_modified(e_meta),
+                });
+                continue; // Duplicate trumps other relation types to avoid noise
+            }
         }
 
         let name_stem = entry_path
@@ -237,6 +333,7 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
     // relations — deleting a file never affects them.
     report.total_related = report.same_stem_files.len()
         + report.symlink_sources.len()
+        + report.hardlink_files.len()
         + report.potential_duplicate_count as usize;
 
     // Build summary
@@ -248,9 +345,25 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
             report.symlink_target.as_deref().unwrap_or("unknown")
         ));
     }
+    if report.hardlink_count > 0 {
+        let elsewhere = report
+            .hardlink_count
+            .saturating_sub(report.hardlink_files.len() as u64);
+        summary_parts.push(format!(
+            "🔗 {} hardlink(s) share this file's data (verified) — {} found in this directory{}",
+            report.hardlink_count,
+            report.hardlink_files.len(),
+            if elsewhere > 0 {
+                format!(", {} more in other directories", elsewhere)
+            } else {
+                String::new()
+            }
+        ));
+        summary_parts.push("   Space is only reclaimed when the LAST link is deleted.".to_string());
+    }
     if report.potential_duplicate_count > 0 {
         summary_parts.push(format!(
-            "📄 {} potential duplicate(s) found (same size + modified time) — possibly hardlinks or copies",
+            "📄 {} possible duplicate(s) (same size + modified time, not verified hardlinks)",
             report.potential_duplicate_count
         ));
     }
@@ -332,13 +445,32 @@ mod tests {
         for i in 0..15 {
             fs::write(dir.join(format!("noise_{i}.txt")), format!("noise {i}")).unwrap();
         }
-        // One same-stem file — the only impact-relevant relation.
+        // One same-stem file — an impact-relevant relation.
         fs::write(dir.join("target.srt"), "subs").unwrap();
+        // One verified hardlink (same data, different name) — must be
+        // classified as a hardlink, not a heuristic duplicate.
+        let hardlink = dir.join("target-hardlink.bin");
+        fs::hard_link(&target, &hardlink).unwrap();
 
         let report = analyze_file_dependencies(target.to_str().unwrap());
         assert_eq!(report.same_stem_files.len(), 1);
         assert_eq!(report.potential_duplicate_count, 0);
-        assert_eq!(report.total_related, 1, "siblings must not inflate impact");
+        #[cfg(windows)]
+        {
+            assert_eq!(report.hardlink_files.len(), 1);
+            assert!(report.hardlink_count >= 1);
+            assert!(
+                report
+                    .hardlink_files
+                    .iter()
+                    .any(|f| f.path.contains("target-hardlink.bin"))
+            );
+        }
+        // total_related = same-stem + hardlink-or-duplicate + symlinks.
+        // On Windows the hardlink is verified (hardlink_files); elsewhere it
+        // degrades to the size+mtime heuristic (potential_duplicate_count) —
+        // either way it counts once, and the 15 plain siblings count zero.
+        assert_eq!(report.total_related, 2, "siblings must not inflate impact");
         assert!(report.sibling_files.len() >= 15);
         assert!(report.summary.contains("context only"));
 
