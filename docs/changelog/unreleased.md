@@ -1,5 +1,29 @@
 # [Unreleased]
 
+## `serve`: concurrency cap and thread control on `/scan`
+
+### Added
+- **Concurrency cap** — at most 2 `/scan` requests run at once (a CAS
+  slot counter shared across connection threads). Excess requests get
+  `429 Too Many Requests` with a `Retry-After` header and a JSON error
+  body; the slot is released by an RAII guard on completion, error, or
+  panic. `/impact` and `/scans` are unaffected — they stay cheap and
+  uncapped. This keeps concurrent remote scans from saturating disk/CPU
+  on a machine that is also running other workloads.
+- **`?threads=N` query param** on `/scan` — overrides the scanner's
+  thread count (`ScanOptions.num_threads`, clamped to a sane maximum).
+  Invalid values get `400`. The GUI path is unchanged: it delegates to
+  the same `scan_directory` with default options.
+- `gui_common::scan_directory_with_options` added; `scan_directory`
+  delegates to it so the GUI and `serve` share one scan entry point.
+
+### Verified
+- 4 concurrent `/scan` requests against the live tailnet server: 2
+  returned `200`, 2 returned `429` with the expected error body.
+- `?threads=abc` → `400`; single-file scan → `200`; sequential scans
+  after the burst complete normally (slots release correctly).
+- `cargo build --bin space-analyzer-cli` clean.
+
 ## `serve`: scan history and on-demand scans over HTTP
 
 ### Added

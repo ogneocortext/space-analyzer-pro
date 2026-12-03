@@ -26,11 +26,21 @@ use space_analyzer_pro_desktop::error::{AppError, AppResult};
 use space_analyzer_pro_desktop::file_relations::analyze_file_dependencies;
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Environment variable that can supply the shared token when `--token`
 /// is not passed. Keeps the secret out of shell history and the repo.
 pub const TOKEN_ENV: &str = "SPACE_ANALYZER_SERVE_TOKEN";
+
+/// `/scan` runs the full scanner thread pool per request; unbounded
+/// concurrency would thrash disk and CPU on this machine. Excess requests
+/// get 429 + Retry-After instead of queueing silently.
+const MAX_CONCURRENT_SCANS: usize = 2;
+const SCAN_RETRY_AFTER_SECS: u64 = 5;
+/// `?threads=N` is clamped here so a caller cannot ask for an absurd pool.
+const MAX_SCAN_THREADS: usize = 32;
 
 /// Run the `serve` subcommand: bind, then answer requests until killed.
 pub fn run(bind: String, port: u16, token: Option<String>) -> AppResult<()> {
@@ -61,13 +71,16 @@ pub fn run(bind: String, port: u16, token: Option<String>) -> AppResult<()> {
     println!("  GET /impact?path=... -> DependencyReport JSON (same as `dependencies -f json`)");
     println!("  GET /scans?limit=N   -> scan history records, newest first (default 20, max 200)");
     println!("  GET /scan?path=...   -> run a scan, return ScanReport JSON, record it in history");
+    println!("                        [&threads=N] max {MAX_CONCURRENT_SCANS} concurrent (429 beyond)");
 
+    let scans_in_flight = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 let token = token.clone();
+                let scans = Arc::clone(&scans_in_flight);
                 std::thread::spawn(move || {
-                    let _ = handle(stream, token.as_deref());
+                    let _ = handle(stream, token.as_deref(), scans);
                 });
             }
             Err(e) => eprintln!("serve: accept failed: {e}"),
@@ -76,7 +89,11 @@ pub fn run(bind: String, port: u16, token: Option<String>) -> AppResult<()> {
     Ok(())
 }
 
-fn handle(mut stream: TcpStream, token: Option<&str>) -> std::io::Result<()> {
+fn handle(
+    mut stream: TcpStream,
+    token: Option<&str>,
+    scans_in_flight: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut buf: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
@@ -148,9 +165,37 @@ fn handle(mut stream: TcpStream, token: Option<&str>) -> std::io::Result<()> {
         }
         "/scan" => match query_param(query, "path") {
             Some(path) if !path.is_empty() => {
-                match space_analyzer_pro_desktop::gui_common::scan_directory(
+                if !try_acquire_scan_slot(&scans_in_flight) {
+                    return respond_ex(
+                        &mut stream,
+                        429,
+                        &error_json(&format!(
+                            "too many concurrent scans (max {MAX_CONCURRENT_SCANS}); retry shortly"
+                        )),
+                        &format!("Retry-After: {SCAN_RETRY_AFTER_SECS}\r\n"),
+                    );
+                }
+                // RAII: the slot releases even if the scan panics or errors.
+                let _slot = ScanSlot(Arc::clone(&scans_in_flight));
+
+                let mut options = scan_engine::ScanOptions::default();
+                match query_param(query, "threads") {
+                    Some(t) => match t.parse::<usize>() {
+                        Ok(n) => options.num_threads = n.min(MAX_SCAN_THREADS),
+                        Err(_) => {
+                            return respond(
+                                &mut stream,
+                                400,
+                                &error_json("invalid ?threads= value (expected an integer)"),
+                            )
+                        }
+                    },
+                    None => {}
+                }
+
+                match space_analyzer_pro_desktop::gui_common::scan_directory_with_options(
                     std::path::Path::new(&path),
-                    false,
+                    options,
                 ) {
                     Ok(report) => {
                         // Record it so /scans reflects the run — same as
@@ -191,20 +236,57 @@ fn authorized(request: &str, token: &str) -> bool {
     false
 }
 
+/// CAS-acquire one of the `MAX_CONCURRENT_SCANS` slots. Returns false when
+/// all slots are taken — the caller answers 429 rather than queueing, so a
+/// caller that genuinely needs the result retries after `Retry-After`.
+fn try_acquire_scan_slot(counter: &AtomicUsize) -> bool {
+    let mut cur = counter.load(Ordering::SeqCst);
+    loop {
+        if cur >= MAX_CONCURRENT_SCANS {
+            return false;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+/// Releases the scan slot on drop — covers error and panic paths alike.
+struct ScanSlot(Arc<AtomicUsize>);
+
+impl Drop for ScanSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn respond(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()> {
+    respond_ex(stream, status, body, "")
+}
+
+fn respond_ex(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &str,
+    extra_headers: &str,
+) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        429 => "Too Many Requests",
         _ => "Internal Server Error",
     };
-    let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}",
         body.len()
     );
-    stream.write_all(response.as_bytes())?;
+    stream.write_all(head.as_bytes())?;
+    stream.write_all(b"\r\n")?;
+    stream.write_all(body.as_bytes())?;
     stream.flush()
 }
 

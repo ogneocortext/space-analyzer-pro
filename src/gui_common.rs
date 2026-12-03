@@ -275,12 +275,6 @@ impl ScanReport {
 
 /// Common scanning function used by GUI implementations
 pub fn scan_directory(path: &std::path::Path, deep: bool) -> Result<ScanReport, String> {
-    let start_time = std::time::Instant::now();
-
-    if !path.exists() {
-        return Err(format!("Path does not exist: {}", path.display()));
-    }
-
     // Both branches scan unlimited depth: `ScanOptions::default()` already has
     // `max_depth: None`, and a depth cap silently under-reports deep trees
     // (AppData, node_modules, conda envs run 10+ levels). `deep` is retained
@@ -291,6 +285,20 @@ pub fn scan_directory(path: &std::path::Path, deep: bool) -> Result<ScanReport, 
     } else {
         ScanOptions::default()
     };
+    scan_directory_with_options(path, options)
+}
+
+/// Scan with caller-supplied options (thread count, filters, caches).
+/// `path` must exist; the report shape is identical to [`scan_directory`].
+pub fn scan_directory_with_options(
+    path: &std::path::Path,
+    options: ScanOptions,
+) -> Result<ScanReport, String> {
+    let start_time = std::time::Instant::now();
+
+    if !path.exists() {
+        return Err(format!("Path does not exist: {}", path.display()));
+    }
 
     let scanner = FileScanner::new();
     let app_result = scanner
