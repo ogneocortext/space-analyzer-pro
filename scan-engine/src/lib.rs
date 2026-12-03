@@ -17,7 +17,7 @@ pub use scanner::FileScanner;
 pub use scanner::get_system_info;
 pub use types::{
     DirInfo, DriveInfo, FileInfo, ScanOptions, ScanProgress, ScanResult, SearchQuery, SearchResult,
-    SystemInfo,
+    SkippedLink, SystemInfo,
 };
 
 #[cfg(test)]

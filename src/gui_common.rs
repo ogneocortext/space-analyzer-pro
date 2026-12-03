@@ -98,6 +98,17 @@ pub struct ScanReport {
     /// depth, and will under-report the tree's real size.
     #[serde(default)]
     pub depth_limited: bool,
+    /// Junctions/symlinks encountered but not traversed. Without this a scan
+    /// silently under-reports and "skipped" is indistinguishable from "empty".
+    #[serde(default)]
+    pub skipped_links: Vec<scan_engine::SkippedLink>,
+    /// `~`-prefixed directories (pip/npm-style installer temp dirs left behind
+    /// by interrupted installs — unreachable by the package's real name).
+    #[serde(default)]
+    pub orphan_temp_dirs: Vec<String>,
+    /// Bytes of files living under any `~`-prefixed directory.
+    #[serde(default)]
+    pub orphan_temp_bytes: u64,
 }
 
 /// Immediate children and largest files for a single directory, produced by
@@ -152,6 +163,9 @@ impl ScanReport {
             drill_down: HashMap::new(),
             scan_depth: None,
             depth_limited: false,
+            skipped_links: Vec::new(),
+            orphan_temp_dirs: Vec::new(),
+            orphan_temp_bytes: 0,
         }
     }
 
@@ -184,6 +198,9 @@ impl ScanReport {
         scan_result.category_sizes = result.category_sizes.clone();
         scan_result.reclaim_tier_sizes = result.reclaim_tier_sizes.clone();
         scan_result.category_reclaimable = result.category_reclaimable.clone();
+        scan_result.skipped_links = result.skipped_links.clone();
+        scan_result.orphan_temp_dirs = result.orphan_temp_dirs.clone();
+        scan_result.orphan_temp_bytes = result.orphan_temp_bytes;
 
         scan_result
     }

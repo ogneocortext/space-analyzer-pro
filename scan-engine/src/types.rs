@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 /// File information structure
@@ -35,6 +36,18 @@ pub struct ScanProgress {
     pub category_sizes: HashMap<String, u64>,
 }
 
+/// A junction or symbolic link encountered during traversal that was not
+/// followed (`follow_symlinks: false`). Recording these matters: without them
+/// a scan silently under-reports and the consumer cannot tell "nothing there"
+/// from "deliberately skipped".
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkippedLink {
+    pub path: String,
+    /// Link target when it can be resolved (`std::fs::read_link`). `None` for
+    /// broken links or targets that fail to resolve.
+    pub target: Option<String>,
+}
+
 /// Scan result structure
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanResult {
@@ -55,6 +68,32 @@ pub struct ScanResult {
     /// Per-category reclaimable bytes (only non-zero for `Safe`/`Caution` files).
     /// Lets the UI show e.g. "of 24 GB Development, 18 GB is reclaimable deps".
     pub category_reclaimable: HashMap<String, u64>,
+    /// Junctions/symlinks seen but not traversed (empty when
+    /// `follow_symlinks` is enabled or none exist).
+    #[serde(default)]
+    pub skipped_links: Vec<SkippedLink>,
+    /// Directories whose name starts with `~` — the convention pip, npm and
+    /// other installers use for unpack-then-rename temp dirs. Interrupted
+    /// installs leave these behind permanently; they are unreachable by the
+    /// package's real import name and are safe to delete.
+    #[serde(default)]
+    pub orphan_temp_dirs: Vec<String>,
+    /// Total bytes of files living under any `~`-prefixed directory.
+    #[serde(default)]
+    pub orphan_temp_bytes: u64,
+}
+
+/// True when any directory component of `path` starts with `~`.
+///
+/// Used to attribute file bytes to orphaned installer temp dirs. The file's
+/// own name is never checked — `~$report.xlsx`-style lock files inside a
+/// normal directory must not count.
+pub(crate) fn has_tilde_ancestor(path: &str) -> bool {
+    Path::new(path)
+        .ancestors()
+        .skip(1)
+        .filter_map(|a| a.file_name())
+        .any(|n| n.to_string_lossy().starts_with('~'))
 }
 
 /// Filters for a live filesystem search (`FileScanner::search_files_sync`).

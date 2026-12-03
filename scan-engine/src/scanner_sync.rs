@@ -181,6 +181,9 @@ impl FileScanner {
             category_sizes: HashMap::new(),
             reclaim_tier_sizes: HashMap::new(),
             category_reclaimable: HashMap::new(),
+            skipped_links: Vec::new(),
+            orphan_temp_dirs: Vec::new(),
+            orphan_temp_bytes: 0,
         };
 
         let dir_cache = options.dir_cache.clone();
@@ -231,6 +234,20 @@ impl FileScanner {
                     // Record every on-disk entry (including hidden/excluded ones)
                     // so empty-directory detection counts hidden children.
                     all_disk_entries.push((dir_path.clone(), is_dir));
+
+                    // Junctions/symlinks are not traversed when follow_symlinks
+                    // is off. Record them so the report can show "skipped"
+                    // instead of silently under-reporting the tree.
+                    if !options.follow_symlinks && entry.file_type().is_symlink() {
+                        let target = std::fs::read_link(entry.path())
+                            .ok()
+                            .map(|t| t.to_string_lossy().to_string());
+                        result.skipped_links.push(SkippedLink {
+                            path: dir_path.clone(),
+                            target,
+                        });
+                        continue;
+                    }
 
                     // Hidden-filter logic
                     if !include_hidden && entry.depth() > 0 && is_dir && Self::dir_entry_is_hidden(&entry) {
@@ -489,9 +506,22 @@ impl FileScanner {
 
             if is_dir {
                 result.total_directories += 1;
+                // `~`-prefixed directory names are the pip/npm convention for
+                // unpack-then-rename temp dirs; interrupted installs leave
+                // them behind permanently.
+                if result.orphan_temp_dirs.len() < 200
+                    && Path::new(&path_str)
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('~'))
+                {
+                    result.orphan_temp_dirs.push(path_str.clone());
+                }
             } else {
                 result.total_files += 1;
                 result.total_size += size;
+                if has_tilde_ancestor(&path_str) {
+                    result.orphan_temp_bytes += size;
+                }
             }
 
             collections.all_raw_entries.push(RawFileEntry {

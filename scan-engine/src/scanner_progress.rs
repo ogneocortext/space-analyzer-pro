@@ -24,6 +24,9 @@ impl FileScanner {
             category_sizes: HashMap::new(),
             reclaim_tier_sizes: HashMap::new(),
             category_reclaimable: HashMap::new(),
+            skipped_links: Vec::new(),
+            orphan_temp_dirs: Vec::new(),
+            orphan_temp_bytes: 0,
         };
 
         let mut raw_entries: Vec<RawFileEntry> = Vec::new();
@@ -229,6 +232,19 @@ impl FileScanner {
 
             let entry_path = entry_result.path();
             let path_str = entry_path.to_string_lossy().to_string();
+
+            // Junctions/symlinks are not traversed when follow_symlinks is
+            // off; record them so the report shows "skipped" rather than
+            // silently under-reporting the tree.
+            if !options.follow_symlinks && entry_result.file_type().is_symlink() {
+                let target = std::fs::read_link(entry_path)
+                    .ok()
+                    .map(|t| t.to_string_lossy().to_string());
+                result.skipped_links.push(SkippedLink { path: path_str, target });
+                entries_processed += 1;
+                continue;
+            }
+
             let metadata = match entry_result.metadata() {
                 Ok(m) => m,
                 Err(e) => {
@@ -372,6 +388,15 @@ impl FileScanner {
 
             if is_dir {
                 dirs_scanned += 1;
+                if result.orphan_temp_dirs.len() < 200
+                    && entry_path
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('~'))
+                {
+                    result.orphan_temp_dirs.push(path_str.clone());
+                }
+            } else if has_tilde_ancestor(&path_str) {
+                result.orphan_temp_bytes += size;
             }
 
             raw_entries.push(RawFileEntry {

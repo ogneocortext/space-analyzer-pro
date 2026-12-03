@@ -121,6 +121,19 @@ pub fn generate_json_pretty(result: &ScanReport) -> AppResult<String> {
         // `--max-depth`/`--shallow` run whose totals are intentionally partial.
         "scan_depth": result.scan_depth,
         "depth_limited": result.depth_limited,
+        "skipped_links": result
+            .skipped_links
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "path": l.path,
+                    "target": l.target,
+                })
+            })
+            .collect::<Vec<_>>(),
+        "orphan_temp_dirs": result.orphan_temp_dirs,
+        "orphan_temp_bytes": result.orphan_temp_bytes,
+        "orphan_temp_bytes_human": format_bytes(result.orphan_temp_bytes),
         "top_directories": top_directories,
         "largest_files": result
             .largest_files
@@ -203,6 +216,9 @@ pub fn generate_jsonl(result: &ScanReport) -> AppResult<String> {
         // guessing whether a total covers the whole tree.
         "scan_depth": result.scan_depth,
         "depth_limited": result.depth_limited,
+        "skipped_link_count": result.skipped_links.len(),
+        "orphan_temp_dir_count": result.orphan_temp_dirs.len(),
+        "orphan_temp_bytes": result.orphan_temp_bytes,
     }))?);
 
     let mut extensions: Vec<(&String, &u64)> = result.extension_sizes.iter().collect();

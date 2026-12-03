@@ -70,6 +70,13 @@ pub fn print_text_results(
             depth_label
         );
     }
+    if !result.orphan_temp_dirs.is_empty() {
+        hprintln!(
+            "   🧟 Orphan temp dirs: {} (~-prefixed installer debris, unreachable by package name)\n       holding {} — safe to delete once the owning package is confirmed",
+            result.orphan_temp_dirs.len(),
+            format_bytes(result.orphan_temp_bytes)
+        );
+    }
     if !result.errors.is_empty() {
         hprintln!("   Errors:   {} (access denied, etc.)", result.errors.len());
         for error in result.errors.iter().take(10) {
@@ -112,6 +119,28 @@ pub fn print_text_results(
             format_bytes(safe_bytes + caution_bytes),
             total_pct
         );
+        hprintln!();
+    }
+
+    if !result.skipped_links.is_empty() {
+        animation::print_section_header_animated(
+            "🔗",
+            &format!(
+                "LINKS SKIPPED — {} junctions/symlinks not traversed",
+                result.skipped_links.len()
+            ),
+            no_animation,
+        );
+        for link in result.skipped_links.iter().take(15) {
+            match &link.target {
+                Some(target) => hprintln!("   {} → {}", link.path, target),
+                None => hprintln!("   {}", link.path),
+            }
+        }
+        if result.skipped_links.len() > 15 {
+            hprintln!("   ... and {} more", result.skipped_links.len() - 15);
+        }
+        hprintln!("   (re-run with --follow-symlinks to include linked trees in totals)");
         hprintln!();
     }
 

@@ -354,6 +354,9 @@ pub fn scan_directory(
     result.category_sizes = shared_result.category_sizes.clone();
     result.reclaim_tier_sizes = shared_result.reclaim_tier_sizes.clone();
     result.category_reclaimable = shared_result.category_reclaimable.clone();
+    result.skipped_links = shared_result.skipped_links;
+    result.orphan_temp_dirs = shared_result.orphan_temp_dirs;
+    result.orphan_temp_bytes = shared_result.orphan_temp_bytes;
 
     // The subdirectory paths stored by the scanner have already had the Windows
     // `\\?\` verbatim prefix stripped, so compare against a likewise-stripped

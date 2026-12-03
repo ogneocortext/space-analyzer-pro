@@ -14,7 +14,7 @@ use crate::post_process::{
 };
 use crate::types::{
     DirInfo, DriveInfo, FileInfo, ScanOptions, ScanProgress, ScanResult, SearchQuery, SearchResult,
-    SystemInfo,
+    SkippedLink, SystemInfo, has_tilde_ancestor,
 };
 
 use rayon::prelude::*;

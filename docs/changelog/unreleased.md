@@ -1,5 +1,38 @@
 # [Unreleased]
 
+## Scan report: skipped links & orphan temp dirs
+
+### Added
+- **`ScanResult.skipped_links` / `ScanReport.skipped_links`** — junctions and
+  symlinks encountered while `follow_symlinks` is off are now recorded (path +
+  resolved target via `read_link`) instead of being silently skipped. Motivating
+  case: `C:\Users\<user>\.ollama` is a junction into `D:\AI\Models\...`; a scan
+  that does not traverse it under-reports the profile tree with no indication
+  anything was missed. Text output gains a "LINKS SKIPPED" section listing each
+  link and its target, plus a hint to re-run with `--follow-symlinks`.
+- **`ScanResult.orphan_temp_dirs` / `orphan_temp_bytes`** — directories whose
+  name starts with `~` are the pip/npm convention for unpack-then-rename temp
+  dirs; interrupted installs leave them behind permanently and they are
+  unreachable by the package's real import name (e.g. `site-packages\torch\~ib`
+  beside the live `torch\`). The scanner now lists up to 200 such dirs and sums
+  the bytes of files beneath them; the text summary prints an "Orphan temp dirs"
+  warning line. `has_tilde_ancestor` checks directory components only, so
+  `~$report.xlsx`-style lock files in normal dirs do not count.
+- **JSON/JSONL surfaces**: `--format json` emits `skipped_links` (array of
+  `{path, target}`), `orphan_temp_dirs`, `orphan_temp_bytes`, and
+  `orphan_temp_bytes_human`; `--format jsonl` summary records emit
+  `skipped_link_count`, `orphan_temp_dir_count`, and `orphan_temp_bytes`.
+- New `SkippedLink` type in `scan-engine/src/types.rs`, exported from
+  `scan-engine` and carried through `ScanReport` (`gui_common.rs`) and
+  `scan_directory`/`from_shared`.
+
+### Verified
+- `cargo build --bin space-analyzer-cli` ✅; `cargo clippy -p scan-engine` ✅
+- Synthetic-tree test: a junction to a sibling dir is listed under LINKS SKIPPED
+  with its target resolved and its contents excluded from totals; a `~orphan123`
+  dir is reported with its byte total; JSON and text renderers both emit the new
+  fields.
+
 ## Scanner engine rework
 
 ### Removed
