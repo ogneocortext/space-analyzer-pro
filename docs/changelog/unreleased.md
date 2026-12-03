@@ -1,5 +1,27 @@
 # [Unreleased]
 
+## `serve`: scan history and on-demand scans over HTTP
+
+### Added
+- **`GET /scans?limit=N`** — returns scan-history records from the app
+  database, newest first (`limit` default 20, clamped to 200). Same records
+  the GUI History view shows, including `duplicate_count` and
+  `prev_total_size_bytes`/`prev_total_files` deltas. Index-only embedding
+  anchors are excluded by the underlying query.
+- **`GET /scan?path=...`** — runs a real scan via
+  `gui_common::scan_directory` (unlimited depth, same engine as the GUI)
+  and returns the `ScanReport` JSON — identical shape to `scan -f json`.
+  The run is persisted via `Database::save_scan` so it appears in `/scans`
+  and the GUI History view; a persistence failure does not fail the
+  request.
+- Startup banner and module docs updated to list all four routes.
+
+### Verified
+- Live server on the tailnet interface: `/scans` returned real history;
+  `/scan?path=...Downloads` returned a full `ScanReport` (3,269 files,
+  4.34 GB) and the record appeared in `/scans` immediately after.
+- `cargo build --bin space-analyzer-cli` clean.
+
 ## Impact reports over HTTP: the `serve` subcommand
 
 ### Added

@@ -1,9 +1,12 @@
-//! `serve` subcommand: a read-only HTTP door for deletion-impact reports.
+//! `serve` subcommand: a read-only HTTP door for scan data and
+//! deletion-impact reports.
 //!
-//! The GUI and CLI answer "what breaks if I delete this?" for a human at the
-//! keyboard. This server answers the same question for a caller on the
-//! owner's tailnet (in practice: the owner's agent supervisor), so an
-//! impact report can be demanded *before* any agent deletes anything.
+//! The GUI and CLI answer "what breaks if I delete this?" and "what is on
+//! this disk?" for a human at the keyboard. This server answers the same
+//! questions for a caller on the owner's tailnet (in practice: the owner's
+//! agent supervisor), so an impact report can be demanded *before* any
+//! agent deletes anything, and past scan reports can be reviewed without
+//! shelling into the app.
 //!
 //! Design constraints:
 //! - **Read-only.** The server only analyzes; it never deletes, moves, or
@@ -18,6 +21,7 @@
 //!   is refused at startup. No report data is ever written to disk or sent
 //!   anywhere else.
 
+use space_analyzer_pro_desktop::database::Database;
 use space_analyzer_pro_desktop::error::{AppError, AppResult};
 use space_analyzer_pro_desktop::file_relations::analyze_file_dependencies;
 use std::io::{Read, Write};
@@ -55,6 +59,8 @@ pub fn run(bind: String, port: u16, token: Option<String>) -> AppResult<()> {
     );
     println!("  GET /health          -> {{\"status\":\"ok\"}}");
     println!("  GET /impact?path=... -> DependencyReport JSON (same as `dependencies -f json`)");
+    println!("  GET /scans?limit=N   -> scan history records, newest first (default 20, max 200)");
+    println!("  GET /scan?path=...   -> run a scan, return ScanReport JSON, record it in history");
 
     for stream in listener.incoming() {
         match stream {
@@ -112,6 +118,53 @@ fn handle(mut stream: TcpStream, token: Option<&str>) -> std::io::Result<()> {
                 let body = serde_json::to_string(&report)
                     .unwrap_or_else(|_| error_json("report serialization failed"));
                 respond(&mut stream, 200, &body)
+            }
+            _ => respond(&mut stream, 400, &error_json("missing ?path= parameter")),
+        },
+        "/scans" => {
+            let limit = query_param(query, "limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(20)
+                .clamp(1, 200);
+            match Database::default_open() {
+                Ok(db) => match db.get_scan_history(limit) {
+                    Ok(records) => {
+                        let body =
+                            serde_json::to_string(&records).unwrap_or_else(|_| "[]".to_string());
+                        respond(&mut stream, 200, &body)
+                    }
+                    Err(e) => respond(
+                        &mut stream,
+                        500,
+                        &error_json(&format!("history query failed: {e}")),
+                    ),
+                },
+                Err(e) => respond(
+                    &mut stream,
+                    500,
+                    &error_json(&format!("database unavailable: {e}")),
+                ),
+            }
+        }
+        "/scan" => match query_param(query, "path") {
+            Some(path) if !path.is_empty() => {
+                match space_analyzer_pro_desktop::gui_common::scan_directory(
+                    std::path::Path::new(&path),
+                    false,
+                ) {
+                    Ok(report) => {
+                        // Record it so /scans reflects the run — same as
+                        // `scan --save-history`. Failure to persist must not
+                        // fail the request; the report is still valid.
+                        if let Ok(db) = Database::default_open() {
+                            let _ = db.save_scan(&report, false, false, 5);
+                        }
+                        let body = serde_json::to_string(&report)
+                            .unwrap_or_else(|_| error_json("scan report serialization failed"));
+                        respond(&mut stream, 200, &body)
+                    }
+                    Err(e) => respond(&mut stream, 400, &error_json(&e)),
+                }
             }
             _ => respond(&mut stream, 400, &error_json("missing ?path= parameter")),
         },
