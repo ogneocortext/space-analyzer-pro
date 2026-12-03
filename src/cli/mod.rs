@@ -21,6 +21,7 @@ pub mod scan;
 pub mod scan_command;
 pub mod search;
 pub mod semantic;
+pub mod serve;
 pub mod settings_command;
 pub mod sink;
 pub mod system;
@@ -220,6 +221,7 @@ pub fn main() -> AppResult<()> {
             output_format,
         ),
         Commands::Dependencies { path } => dependencies::run(path, output_format),
+        Commands::Serve { bind, port, token } => serve::run(bind, port, token),
         Commands::Embed {
             path,
             scan_id,

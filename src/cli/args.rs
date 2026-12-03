@@ -533,6 +533,23 @@ pub enum Commands {
         path: String,
     },
 
+    /// Serve deletion-impact reports over HTTP (read-only; for tailnet callers)
+    Serve {
+        /// Address to bind. Non-loopback binds require a token (see --token).
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: String,
+
+        /// Port to listen on
+        #[arg(long, default_value_t = 8642)]
+        port: u16,
+
+        /// Shared token callers must present (header `X-Serve-Token` or
+        /// `Authorization: Bearer`). Falls back to the
+        /// SPACE_ANALYZER_SERVE_TOKEN environment variable.
+        #[arg(long)]
+        token: Option<String>,
+    },
+
     /// Generate and store semantic embeddings for the files in a directory
     Embed {
         /// Directory to embed (defaults to the current directory)

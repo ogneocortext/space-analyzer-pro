@@ -1,0 +1,235 @@
+//! `serve` subcommand: a read-only HTTP door for deletion-impact reports.
+//!
+//! The GUI and CLI answer "what breaks if I delete this?" for a human at the
+//! keyboard. This server answers the same question for a caller on the
+//! owner's tailnet (in practice: the owner's agent supervisor), so an
+//! impact report can be demanded *before* any agent deletes anything.
+//!
+//! Design constraints:
+//! - **Read-only.** The server only analyzes; it never deletes, moves, or
+//!   modifies anything. Deletion stays a separately approved action.
+//! - **One implementation.** `/impact` returns exactly what
+//!   `file_relations::analyze_file_dependencies` produces — the same
+//!   `DependencyReport` JSON the `dependencies` subcommand prints and the
+//!   Duplicates-page panel renders.
+//! - **Nothing sensitive leaves the machine.** Reports contain local file
+//!   paths, so the server is meant to bind to loopback or a tailnet
+//!   interface only. Binding a non-loopback address without a shared token
+//!   is refused at startup. No report data is ever written to disk or sent
+//!   anywhere else.
+
+use space_analyzer_pro_desktop::error::{AppError, AppResult};
+use space_analyzer_pro_desktop::file_relations::analyze_file_dependencies;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::time::Duration;
+
+/// Environment variable that can supply the shared token when `--token`
+/// is not passed. Keeps the secret out of shell history and the repo.
+pub const TOKEN_ENV: &str = "SPACE_ANALYZER_SERVE_TOKEN";
+
+/// Run the `serve` subcommand: bind, then answer requests until killed.
+pub fn run(bind: String, port: u16, token: Option<String>) -> AppResult<()> {
+    let token = token.or_else(|| std::env::var(TOKEN_ENV).ok());
+    let ip: IpAddr = bind
+        .parse()
+        .map_err(|_| AppError::Validation(format!("invalid --bind address: {bind}")))?;
+    if !ip.is_loopback() && token.is_none() {
+        return Err(AppError::Validation(format!(
+            "refusing to bind non-loopback address {ip} without a token: \
+             pass --token or set {TOKEN_ENV}. Impact reports contain local \
+             file paths and must not be exposed unauthenticated."
+        )));
+    }
+
+    let listener = TcpListener::bind((ip, port))?;
+    println!(
+        "space-analyzer serve: listening on http://{}:{} (read-only impact reports{})",
+        ip,
+        port,
+        if token.is_some() {
+            ", token required"
+        } else {
+            ""
+        }
+    );
+    println!("  GET /health          -> {{\"status\":\"ok\"}}");
+    println!("  GET /impact?path=... -> DependencyReport JSON (same as `dependencies -f json`)");
+
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let token = token.clone();
+                std::thread::spawn(move || {
+                    let _ = handle(stream, token.as_deref());
+                });
+            }
+            Err(e) => eprintln!("serve: accept failed: {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn handle(mut stream: TcpStream, token: Option<&str>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut buf: Vec<u8> = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    // Read until the header terminator or a sane cap; there is no body.
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() < 16_384 {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let request = String::from_utf8_lossy(&buf);
+    let mut lines = request.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let target = parts.next().unwrap_or_default();
+
+    if method != "GET" {
+        return respond(&mut stream, 405, &error_json("method not allowed"));
+    }
+    if token.is_some() && !authorized(&request, token.unwrap()) {
+        return respond(&mut stream, 401, &error_json("unauthorized"));
+    }
+
+    let (route, query) = match target.split_once('?') {
+        Some((r, q)) => (r, q),
+        None => (target, ""),
+    };
+    match route {
+        "/health" => respond(
+            &mut stream,
+            200,
+            "{\"status\":\"ok\",\"service\":\"space-analyzer-pro\",\"read_only\":true}",
+        ),
+        "/impact" => match query_param(query, "path") {
+            Some(path) if !path.is_empty() => {
+                let report = analyze_file_dependencies(&path);
+                let body = serde_json::to_string(&report)
+                    .unwrap_or_else(|_| error_json("report serialization failed"));
+                respond(&mut stream, 200, &body)
+            }
+            _ => respond(&mut stream, 400, &error_json("missing ?path= parameter")),
+        },
+        _ => respond(&mut stream, 404, &error_json("not found")),
+    }
+}
+
+/// A caller is authorized when it presents the shared token either as
+/// `Authorization: Bearer <token>` or as `X-Serve-Token: <token>`.
+fn authorized(request: &str, token: &str) -> bool {
+    for line in request.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        let name = name.trim().to_ascii_lowercase();
+        if name == "x-serve-token" && value == token {
+            return true;
+        }
+        if name == "authorization" && value == format!("Bearer {token}") {
+            return true;
+        }
+    }
+    false
+}
+
+fn respond(stream: &mut TcpStream, status: u16, body: &str) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Internal Server Error",
+    };
+    let response = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+fn error_json(message: &str) -> String {
+    format!(
+        "{{\"error\":{}}}",
+        serde_json::to_string(message).unwrap_or_else(|_| "\"error\"".to_string())
+    )
+}
+
+/// Extract one query parameter, percent-decoded (`+` counts as a space,
+/// per query-string convention).
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if percent_decode(k) == key {
+                return Some(percent_decode(v));
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            // A full %XX escape needs two more bytes after the '%'.
+            b'%' if i + 2 < bytes.len() => {
+                if let Ok(b) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_windows_paths() {
+        assert_eq!(
+            query_param("path=C%3A%5CUsers%5Cme%5Cfile.txt&x=1", "path").as_deref(),
+            Some("C:\\Users\\me\\file.txt")
+        );
+        assert_eq!(
+            query_param("path=C%3A%5CMy+Files", "path").as_deref(),
+            Some("C:\\My Files")
+        );
+        assert_eq!(query_param("other=1", "path"), None);
+        assert_eq!(percent_decode("100%25"), "100%");
+        assert_eq!(percent_decode("bad%zz"), "bad%zz");
+    }
+
+    #[test]
+    fn auth_accepts_both_header_forms() {
+        let req = "GET /impact HTTP/1.1\r\nX-Serve-Token: s3cret\r\n\r\n";
+        assert!(authorized(req, "s3cret"));
+        let req2 = "GET /impact HTTP/1.1\r\nAuthorization: Bearer s3cret\r\n\r\n";
+        assert!(authorized(req2, "s3cret"));
+        let req3 = "GET /impact HTTP/1.1\r\nX-Serve-Token: wrong\r\n\r\n";
+        assert!(!authorized(req3, "s3cret"));
+    }
+}

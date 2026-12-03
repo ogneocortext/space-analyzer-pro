@@ -1,5 +1,22 @@
 # [Unreleased]
 
+## Impact reports over HTTP: the `serve` subcommand
+
+### Added
+- **`space-analyzer-cli serve`** — a read-only HTTP door over the same
+  `file_relations::analyze_file_dependencies` the `dependencies` subcommand
+  and the Duplicates-page panel use. `GET /impact?path=...` returns the
+  `DependencyReport` JSON; `GET /health` answers liveness. Built so an
+  agent supervisor on the owner's tailnet can demand an impact report
+  *before* any agent deletes anything: the server analyzes only, it never
+  deletes, moves, or modifies.
+- Startup guard: binding a non-loopback address without a shared token is
+  refused (reports contain local file paths). Token via `--token` or the
+  `SPACE_ANALYZER_SERVE_TOKEN` environment variable, presented as
+  `X-Serve-Token` or `Authorization: Bearer`. Default bind is loopback,
+  port 8642. Nothing is written to disk and no report data leaves the
+  machine except to the caller who asked.
+
 ## Deletion-impact preview: verified hardlink detection
 
 ### Added
