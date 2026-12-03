@@ -112,6 +112,9 @@ fn scan_result_from_shared_converts_fields() {
         category_sizes: HashMap::new(),
         reclaim_tier_sizes: HashMap::new(),
         category_reclaimable: HashMap::new(),
+        skipped_links: Vec::new(),
+        orphan_temp_dirs: Vec::new(),
+        orphan_temp_bytes: 0,
     };
     say!(
         "   Input: {} files, {} dirs, {} bytes",

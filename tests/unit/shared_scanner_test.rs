@@ -41,6 +41,9 @@ fn scan_result_defaults_are_zeroed() {
         category_sizes: std::collections::HashMap::new(),
         reclaim_tier_sizes: std::collections::HashMap::new(),
         category_reclaimable: std::collections::HashMap::new(),
+        skipped_links: Vec::new(),
+        orphan_temp_dirs: Vec::new(),
+        orphan_temp_bytes: 0,
     };
     eprintln!(
         "  total_files={}, total_directories={}, total_size={}",

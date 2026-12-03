@@ -335,7 +335,7 @@ fn depth_label(deep: bool, shallow: bool, max_depth: Option<usize>) -> String {
     } else if let Some(d) = max_depth {
         format!("depth {}", d)
     } else {
-        "depth 5".to_string()
+        "unlimited".to_string()
     }
 }
 

@@ -105,10 +105,12 @@ pub fn scan_directory(
             ..ScanOptions::default()
         }
     } else {
-        ScanOptions {
-            max_depth: Some(5),
-            ..ScanOptions::default()
-        }
+        // Default is unlimited depth. A depth cap silently under-reports real
+        // trees — AppData, node_modules and conda envs routinely run 10+
+        // levels, and a depth-5 default once reported 4.4 GB for a 40 GB
+        // directory. Callers who want a faster, partial scan opt in
+        // explicitly via --shallow or --max-depth.
+        ScanOptions::deep()
     };
 
     // Key the incremental file cache by the canonical display path (not the raw
@@ -333,7 +335,7 @@ pub fn scan_directory(
     } else if shallow || max_depth == Some(1) {
         Some(1)
     } else {
-        Some(max_depth.unwrap_or(5))
+        max_depth
     };
     result.scan_depth = effective_depth;
     result.depth_limited = effective_depth.is_some();

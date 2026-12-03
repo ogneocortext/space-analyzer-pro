@@ -1,5 +1,46 @@
 # [Unreleased]
 
+## Default scan depth is now unlimited
+
+### Changed
+- **CLI `scan` defaults to unlimited traversal depth.** The implicit depth-5
+  cap silently under-reported deep trees: a real `AppData\Roaming\Atomic Chat`
+  scan reported **4.43 GB** where the true size is **40.43 GB** (~9x under).
+  AppData, `node_modules`, conda/pixi/uv envs and Unity installs routinely run
+  10+ levels deep, so any capped default produces confidently wrong totals.
+  `--shallow` (depth 1) and `--max-depth N` remain as explicit opt-ins for
+  faster partial scans; `--deep` is now redundant but kept for compatibility.
+- **`Depth:` label and `depth_limited` flag follow the real mode**: default
+  scans now report `Depth: unlimited` and `depth_limited: false` in JSON;
+  `--max-depth`/`--shallow` runs still flag their totals as partial.
+- **`gui_common::scan_directory` non-deep path uses unlimited depth**
+  (`ScanOptions::default()` has `max_depth: None`); the `deep` parameter is
+  retained for API compatibility. The WinUI `DepthMode.Default` setting passes
+  no depth flag to the CLI, so it inherits the fix automatically.
+- **WinUI labels updated**: live result shows "Default (unlimited)"; history
+  records show neutral "Default" (older records in that slot were genuinely
+  depth-5-capped and the stored columns can't distinguish them).
+- **`--help` text and AI-assistant `run_scan` tool description** updated to
+  match the new default.
+
+### Fixed
+- **Live Ollama tests could not actually skip.** `skip_unless_ollama` in
+  `tests/unit/ollama_{function_calling,reliability}_test.rs` printed "SKIP"
+  but returned `()`, so the test ran anyway and panicked on the first request.
+  The helpers now return `bool` and callers early-return; a new
+  `skip_unless_model` additionally checks `/api/tags` for the required model
+  so tests skip (rather than 404) when Ollama is up but the model is not yet
+  pulled. Server-level probes (`is_available`, `list_models`, `get_version`)
+  keep a reachability-only check so they still run without any model.
+- **Same model-presence gap in `src/ollama/features.rs` live tests** — all four
+  now skip on missing model instead of failing on a 404 mid-download.
+
+### Verified
+- Default `scan` of `Atomic Chat` now reports 40.43 GB with
+  `depth_limited: false` (previously 4.43 GB with the warning).
+- `cargo build --bin space-analyzer-cli` ✅; `cargo fmt --all` ✅;
+  `cargo clippy --workspace --all-targets` ✅; `cargo test --workspace` ✅.
+
 ## Scan report: skipped links & orphan temp dirs
 
 ### Added

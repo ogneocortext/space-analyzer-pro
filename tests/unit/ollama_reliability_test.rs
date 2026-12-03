@@ -20,31 +20,59 @@ macro_rules! info {
     ($($arg:tt)*) => { eprintln!("\n[ollama_reliability] {}", format!($($arg)*)) };
 }
 
-/// Check if Ollama is reachable at the given URL.
-async fn ollama_reachable(url: &str) -> bool {
-    let Ok(client) = reqwest::Client::builder()
+/// Fetch `/api/tags`; `None` means Ollama is unreachable or errored.
+async fn ollama_tags(url: &str) -> Option<serde_json::Value> {
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
-    else {
-        return false;
-    };
-    let Ok(resp) = client
+        .ok()?;
+    let resp = client
         .get(format!("{}/api/tags", url.trim_end_matches('/')))
         .send()
         .await
-    else {
-        return false;
-    };
-    resp.status().is_success()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json().await.ok()
 }
 
-/// Skip the test (pass with message) unless Ollama is reachable.
-async fn skip_unless_ollama(url: &str) {
-    if !ollama_reachable(url).await {
-        eprintln!(
-            "  SKIP: Ollama not reachable at {} (start it to run this test)",
-            url
-        );
+fn model_pulled(tags: &serde_json::Value, model: &str) -> bool {
+    tags["models"]
+        .as_array()
+        .map(|ms| {
+            ms.iter()
+                .filter_map(|m| m["name"].as_str())
+                .any(|name| name == model || name.strip_suffix(":latest") == Some(model))
+        })
+        .unwrap_or(false)
+}
+
+/// Returns true when Ollama is reachable. Prints a SKIP note and returns false
+/// otherwise so callers can early-return — these tests genuinely skip (a bare
+/// reachability print does not stop the test from running and panicking).
+async fn skip_unless_ollama(url: &str) -> bool {
+    if ollama_tags(url).await.is_some() {
+        return true;
+    }
+    eprintln!("  SKIP: Ollama not reachable at {url} (start it to run this test)");
+    false
+}
+
+/// Like [`skip_unless_ollama`] but also requires `model` to be pulled —
+/// generation calls 404 when the model was never pulled or is still
+/// downloading, even though the server itself is up.
+async fn skip_unless_model(url: &str, model: &str) -> bool {
+    match ollama_tags(url).await {
+        Some(tags) if model_pulled(&tags, model) => true,
+        Some(_) => {
+            eprintln!("  SKIP: Ollama model '{model}' not pulled at {url}");
+            false
+        }
+        None => {
+            eprintln!("  SKIP: Ollama not reachable at {url} (start it to run this test)");
+            false
+        }
     }
 }
 
@@ -154,7 +182,9 @@ fn non_localhost_url_warning() {
 /// Verify Ollama is reachable and responds to health probes.
 #[tokio::test]
 async fn ollama_server_reachable() {
-    skip_unless_ollama("http://127.0.0.1:11434").await;
+    if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        return;
+    }
     let client =
         OllamaClient::new("http://127.0.0.1:11434", "qwen3.5:4b").expect("client builder failed");
     let available = client.is_available().await;
@@ -165,7 +195,9 @@ async fn ollama_server_reachable() {
 /// Verify list_models returns a parsed model list.
 #[tokio::test]
 async fn ollama_list_models_returns_data() {
-    skip_unless_ollama("http://127.0.0.1:11434").await;
+    if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        return;
+    }
     let client =
         OllamaClient::new("http://127.0.0.1:11434", "qwen3.5:4b").expect("client builder failed");
     let models = client
@@ -185,7 +217,9 @@ async fn ollama_list_models_returns_data() {
 /// Verify get_version returns a non-empty version string.
 #[tokio::test]
 async fn ollama_get_version() {
-    skip_unless_ollama("http://127.0.0.1:11434").await;
+    if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        return;
+    }
     let client =
         OllamaClient::new("http://127.0.0.1:11434", "qwen3.5:4b").expect("client builder failed");
     let version = client
@@ -199,7 +233,9 @@ async fn ollama_get_version() {
 /// Verify a simple chat request succeeds and tracks metrics.
 #[tokio::test]
 async fn ollama_chat_request_succeeds() {
-    skip_unless_ollama("http://127.0.0.1:11434").await;
+    if !skip_unless_model("http://127.0.0.1:11434", "qwen3.5:4b").await {
+        return;
+    }
     use space_analyzer_pro_desktop::ollama::ChatMessage;
 
     let client =

@@ -69,39 +69,55 @@ mod tests {
         ToolParameters,
     };
 
-    /// Check if Ollama is reachable at the given URL.
-    async fn ollama_reachable(url: &str) -> bool {
-        let Ok(client) = reqwest::Client::builder()
+    /// `/api/tags` body, or `None` when Ollama is unreachable or errored.
+    async fn ollama_tags(url: &str) -> Option<serde_json::Value> {
+        let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(3))
             .build()
-        else {
-            return false;
-        };
-        let Ok(resp) = client
+            .ok()?;
+        let resp = client
             .get(format!("{}/api/tags", url.trim_end_matches('/')))
             .send()
             .await
-        else {
-            return false;
-        };
-        resp.status().is_success()
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json().await.ok()
     }
 
-    /// Skip the test (pass with message) unless Ollama is reachable.
-    ///
-    /// Returns `true` when the service answered, `false` when it did not. Callers
-    /// must `return` on `false`: printing "SKIP" and then carrying on makes the
-    /// test issue a real request that blocks for the full client timeout and
-    /// fails, which is the opposite of a skip.
-    async fn skip_unless_ollama(url: &str) -> bool {
-        if ollama_reachable(url).await {
-            true
-        } else {
-            eprintln!(
-                "  SKIP: Ollama not reachable at {} (start it to run this test)",
-                url
-            );
-            false
+    fn model_pulled(tags: &serde_json::Value, model: &str) -> bool {
+        tags["models"]
+            .as_array()
+            .map(|ms| {
+                ms.iter()
+                    .filter_map(|m| m["name"].as_str())
+                    .any(|name| name == model || name.strip_suffix(":latest") == Some(model))
+            })
+            .unwrap_or(false)
+    }
+
+    /// Skip the test (pass with message) unless Ollama is reachable AND
+    /// `model` is already pulled. Returns `true` to proceed, `false` to
+    /// early-return: printing "SKIP" and then carrying on makes the test
+    /// issue a real request that blocks for the full client timeout and
+    /// fails, which is the opposite of a skip. The model check matters because
+    /// generation calls 404 when the model was never pulled or is still
+    /// downloading, even though the server itself is up.
+    async fn skip_unless_model(url: &str, model: &str) -> bool {
+        match ollama_tags(url).await {
+            Some(tags) if model_pulled(&tags, model) => true,
+            Some(_) => {
+                eprintln!("  SKIP: Ollama model '{model}' not pulled at {url}");
+                false
+            }
+            None => {
+                eprintln!(
+                    "  SKIP: Ollama not reachable at {} (start it to run this test)",
+                    url
+                );
+                false
+            }
         }
     }
 
@@ -386,7 +402,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_semantic_search_returns_top_match_for_tax_query() {
-        if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        if !skip_unless_model("http://127.0.0.1:11434", "nomic-embed-text:v1.5").await {
             return;
         }
         use crate::ollama::OllamaClient;
@@ -429,12 +445,12 @@ mod tests {
 
     #[tokio::test]
     async fn live_summarize_scan_returns_non_empty_summary() {
-        if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        let model = std::env::var("OLLAMA_SUMMARIZE_MODEL").unwrap_or_else(|_| "qwen3.5:4b".into());
+        if !skip_unless_model("http://127.0.0.1:11434", &model).await {
             return;
         }
         use crate::ollama::OllamaClient;
 
-        let model = std::env::var("OLLAMA_SUMMARIZE_MODEL").unwrap_or_else(|_| "qwen3.5:4b".into());
         let client =
             OllamaClient::new("http://127.0.0.1:11434", &model).expect("client builder failed");
         let input = ScanSummaryInput {
@@ -459,7 +475,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_agentic_question_calls_at_least_one_tool() {
-        if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        if !skip_unless_model("http://127.0.0.1:11434", "qwen3.5:4b").await {
             return;
         }
         use crate::ollama::OllamaClient;
@@ -499,7 +515,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_tool_call_response_parses_after_default_type_fix() {
-        if !skip_unless_ollama("http://127.0.0.1:11434").await {
+        if !skip_unless_model("http://127.0.0.1:11434", "qwen3.5:4b").await {
             return;
         }
         use crate::ollama::OllamaClient;

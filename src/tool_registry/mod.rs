@@ -98,6 +98,9 @@ mod tests {
             drill_down: std::collections::HashMap::new(),
             scan_depth: None,
             depth_limited: false,
+            skipped_links: Vec::new(),
+            orphan_temp_dirs: Vec::new(),
+            orphan_temp_bytes: 0,
         }
     }
 

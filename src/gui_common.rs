@@ -281,10 +281,15 @@ pub fn scan_directory(path: &std::path::Path, deep: bool) -> Result<ScanReport, 
         return Err(format!("Path does not exist: {}", path.display()));
     }
 
+    // Both branches scan unlimited depth: `ScanOptions::default()` already has
+    // `max_depth: None`, and a depth cap silently under-reports deep trees
+    // (AppData, node_modules, conda envs run 10+ levels). `deep` is retained
+    // for API compatibility; callers wanting a partial scan must build
+    // `ScanOptions` with an explicit `max_depth` themselves.
     let options = if deep {
         ScanOptions::deep()
     } else {
-        ScanOptions::medium()
+        ScanOptions::default()
     };
 
     let scanner = FileScanner::new();

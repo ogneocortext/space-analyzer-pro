@@ -154,6 +154,9 @@ fn scan_result_with_many_files_populates_types() {
         drill_down: HashMap::new(),
         scan_depth: None,
         depth_limited: false,
+        skipped_links: Vec::new(),
+        orphan_temp_dirs: Vec::new(),
+        orphan_temp_bytes: 0,
     };
     say!(
         "   Files: {} | Types: {:?}",
@@ -197,6 +200,9 @@ fn scan_result_depth_limited_marks_partial_total() {
         drill_down: HashMap::new(),
         scan_depth: None,
         depth_limited: false,
+        skipped_links: Vec::new(),
+        orphan_temp_dirs: Vec::new(),
+        orphan_temp_bytes: 0,
     };
 
     // Simulate a `--max-depth 3` run: the totals only cover the first levels.

@@ -19,31 +19,49 @@ macro_rules! info {
     ($($arg:tt)*) => { eprintln!("\n[ollama_function_calling] {}", format!($($arg)*)) };
 }
 
-/// Check if Ollama is reachable at the given URL.
-async fn ollama_reachable(url: &str) -> bool {
-    let Ok(client) = reqwest::Client::builder()
+/// Fetch `/api/tags`; `None` means Ollama is unreachable or errored.
+async fn ollama_tags(url: &str) -> Option<serde_json::Value> {
+    let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
-    else {
-        return false;
-    };
-    let Ok(resp) = client
+        .ok()?;
+    let resp = client
         .get(format!("{}/api/tags", url.trim_end_matches('/')))
         .send()
         .await
-    else {
-        return false;
-    };
-    resp.status().is_success()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json().await.ok()
 }
 
-/// Skip the test (pass with message) unless Ollama is reachable.
-async fn skip_unless_ollama(url: &str) {
-    if !ollama_reachable(url).await {
-        eprintln!(
-            "  SKIP: Ollama not reachable at {} (start it to run this test)",
-            url
-        );
+fn model_pulled(tags: &serde_json::Value, model: &str) -> bool {
+    tags["models"]
+        .as_array()
+        .map(|ms| {
+            ms.iter()
+                .filter_map(|m| m["name"].as_str())
+                .any(|name| name == model || name.strip_suffix(":latest") == Some(model))
+        })
+        .unwrap_or(false)
+}
+
+/// Returns true when Ollama is reachable AND `model` is already pulled.
+/// Prints a SKIP note and returns false otherwise so callers can early-return:
+/// a bare reachability check still fails later with a 404 when the model was
+/// never pulled or is still downloading.
+async fn skip_unless_model(url: &str, model: &str) -> bool {
+    match ollama_tags(url).await {
+        Some(tags) if model_pulled(&tags, model) => true,
+        Some(_) => {
+            eprintln!("  SKIP: Ollama model '{model}' not pulled at {url}");
+            false
+        }
+        None => {
+            eprintln!("  SKIP: Ollama not reachable at {url} (start it to run this test)");
+            false
+        }
     }
 }
 
@@ -136,7 +154,9 @@ fn tool_registry_with_scan_result() {
 /// 5. Verify the final response contains a natural-language answer
 #[tokio::test]
 async fn live_ollama_function_call_roundtrip() {
-    skip_unless_ollama("http://127.0.0.1:11434").await;
+    if !skip_unless_model("http://127.0.0.1:11434", "qwen3.5:4b").await {
+        return;
+    }
     use space_analyzer_pro_desktop::ollama::{
         ChatMessage, OllamaClient, ToolDefinition, ToolParameters,
     };

@@ -153,11 +153,13 @@ pub enum Commands {
         #[arg(short, long)]
         verbose: bool,
 
-        /// Maximum scan depth (minimum 1, default 5)
+        /// Maximum scan depth (minimum 1). Scans are unlimited-depth by
+        /// default; use this or --shallow for a faster, partial scan.
         #[arg(long, value_parser = parse_at_least_one, conflicts_with_all = ["deep", "shallow"])]
         max_depth: Option<usize>,
 
-        /// Perform deeper scanning heuristics (unlimited depth)
+        /// Perform deeper scanning heuristics (unlimited depth; this is also
+        /// the default — kept for explicitness and backwards compatibility)
         #[arg(long, conflicts_with = "shallow")]
         deep: bool,
 

@@ -308,7 +308,7 @@ public partial class ScanViewModel : ViewModelBase, IDisposable
         ScannerService.DepthMode.Deep => "Deep (unlimited)",
         ScannerService.DepthMode.Shallow => "Shallow (depth 1)",
         ScannerService.DepthMode.Custom => $"Custom (depth {DepthInt})",
-        _ => "Default (depth 5)"
+        _ => "Default (unlimited)"
     };
     public string ResultSpeedDisplay => ActiveResult != null && ActiveResult.DurationSecs > 0
         ? $"{ActiveResult.TotalFiles / ActiveResult.DurationSecs:F0} files/s"

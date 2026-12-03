@@ -218,7 +218,10 @@ public class ScanHistoryRecord
             if (DeepScan) return "Deep (unlimited)";
             if (ShallowScan) return "Shallow (depth 1)";
             if (MaxScanDepth != 5) return $"Custom (depth {MaxScanDepth})";
-            return "Default (depth 5)";
+            // "Default" is deliberately neutral: older records in this slot were
+            // genuinely depth-5-capped, while new default scans are unlimited —
+            // the stored columns can't distinguish the two.
+            return "Default";
         }
     }
 
