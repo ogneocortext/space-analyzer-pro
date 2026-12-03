@@ -362,23 +362,37 @@ public sealed partial class ToolResultPresenter : UserControl
 
     private void RenderPreviewImpact(JsonElement root)
     {
-        var path = root.TryGetProperty("path", out var p) ? p.GetString() ?? "" : "";
-        var sizeMb = root.TryGetProperty("size_mb", out var s) ? s.GetDouble() : 0;
-        var hardlinks = root.TryGetProperty("hardlink_count", out var h) ? h.GetInt32() : 1;
-        var siblings = root.TryGetProperty("sibling_files_same_size", out var sf) ? sf.GetInt32() : 0;
-        var impact = root.TryGetProperty("impact", out var i) ? i.GetString() ?? "" : "";
+        // Shape: Rust file_relations::DependencyReport (via `dependencies` CLI)
+        var path = root.TryGetProperty("target_path", out var p) ? p.GetString() ?? "" : "";
+        var sizeBytes = root.TryGetProperty("target_size", out var s) ? s.GetUInt64() : 0;
+        var dupes = root.TryGetProperty("potential_duplicate_count", out var d) ? d.GetUInt64() : 0;
+        var sameStem = TryGetArrayLength(root, "same_stem_files");
+        var siblings = TryGetArrayLength(root, "sibling_files");
+        var symlinks = TryGetArrayLength(root, "symlink_sources");
+        var summary = root.TryGetProperty("summary", out var i) ? i.GetString() ?? "" : "";
 
         var stats = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        stats.Children.Add(CreateStatBadge($"{sizeMb:F1}", "MB"));
-        if (hardlinks > 1)
-            stats.Children.Add(CreateStatBadge($"{hardlinks}", "hardlinks"));
+        stats.Children.Add(CreateStatBadge($"{sizeBytes / 1048576.0:F1}", "MB"));
+        if (dupes > 0)
+            stats.Children.Add(CreateStatBadge($"{dupes}", "duplicates?"));
+        if (sameStem > 0)
+            stats.Children.Add(CreateStatBadge($"{sameStem}", "same stem"));
+        if (symlinks > 0)
+            stats.Children.Add(CreateStatBadge($"{symlinks}", "symlinks"));
         if (siblings > 0)
-            stats.Children.Add(CreateStatBadge($"{siblings}", "similar files"));
+            stats.Children.Add(CreateStatBadge($"{siblings}", "siblings"));
         Container.Children.Add(stats);
 
         AddTextBlock(path, foreground: s_mutedBrush);
-        if (!string.IsNullOrEmpty(impact))
-            AddTextBlock(impact, wrap: true);
+        if (!string.IsNullOrEmpty(summary))
+            AddTextBlock(summary, wrap: true);
+    }
+
+    private static int TryGetArrayLength(JsonElement root, string property)
+    {
+        return root.TryGetProperty(property, out var arr) && arr.ValueKind == JsonValueKind.Array
+            ? arr.GetArrayLength()
+            : 0;
     }
 
     // ── Generic fallback ──

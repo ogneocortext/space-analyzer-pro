@@ -31,7 +31,9 @@ public class DependencyReport
     public string TargetModified { get; set; } = string.Empty;
     public bool IsSymlink { get; set; }
     public string? SymlinkTarget { get; set; }
-    public ulong HardlinkCount { get; set; }
+    /// <summary>Siblings matching size+mtime — <em>candidates</em> for
+    /// duplicates/hardlinks, not a verified NTFS link count.</summary>
+    public ulong PotentialDuplicateCount { get; set; }
     public List<RelatedFile> SameStemFiles { get; set; } = new();
     public List<RelatedFile> SiblingFiles { get; set; } = new();
     public List<RelatedFile> SymlinkSources { get; set; } = new();

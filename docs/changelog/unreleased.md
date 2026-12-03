@@ -1,5 +1,42 @@
 # [Unreleased]
 
+## Deletion-impact preview: honest impact, one implementation
+
+### Fixed
+- **Impact rating no longer counts directory neighbors.** Every sibling file
+  used to inflate `total_related`, so any file in a folder with 10+ entries
+  reported "HIGH — deleting would affect N files". `total_related` now counts
+  only impact-relevant relations (same-stem pairs, symlinks pointing at the
+  target, potential duplicates); `sibling_files` remains as context and the
+  summary labels it "context only — not affected by deletion".
+- **`hardlink_count` renamed to `potential_duplicate_count`.** The Rust
+  analyzer never verified NTFS link counts — it counted same-size +
+  same-mtime siblings, which is a duplicate *heuristic*. The new name (and
+  doc comments) say what it actually measures; the WinUI `DependencyReport`
+  model and origin-tracer wording updated to match.
+- **Dangling symlinks no longer report "file does not exist".** Existence is
+  now checked via `symlink_metadata`, and a symlink whose target is missing
+  reports the link plus a "dangling or inaccessible" note instead of an
+  early error.
+- **AI assistant `preview_impact` now runs the same Rust `dependencies`
+  analysis as the Duplicates-page panel** (`ScannerService.GetDependencyReportAsync`)
+  instead of a divergent C# implementation that used `fsutil hardlink list`
+  and same-size-only sibling matching. `ToolResultPresenter` renders the
+  `DependencyReport` shape (size, duplicate/same-stem/symlink/sibling badges,
+  full summary). The Duplicates panel gains a "Dupes?" stat card and caps the
+  sibling list at 50 rows.
+- **Removed dead code**: the paired-extension lookup could never fire (the
+  same-stem check already catches every case it covered).
+
+### Added
+- Regression test `test_plain_siblings_do_not_count_toward_impact` covering
+  the sibling-inflation bug.
+
+### Verified
+- `dependencies` on a test tree (1 duplicate + 1 same-stem + 15 noise
+  siblings): `total_related: 2`, impact LOW (was MEDIUM+ before).
+- `cargo test --lib file_relations` 4/4 ✅; `dotnet build` 0 errors ✅.
+
 ## Default scan depth is now unlimited
 
 ### Changed

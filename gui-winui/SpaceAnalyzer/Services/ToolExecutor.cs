@@ -252,50 +252,22 @@ public partial class ToolExecutor : IDisposable
 
     // ── Destructive-action preview (read-only) ──
 
-    private static async Task<string> PreviewImpactAsync(string path, CancellationToken ct)
+    /// <summary>
+    /// Delegates to the Rust <c>dependencies</c> subcommand via
+    /// <see cref="ScannerService.GetDependencyReportAsync"/> so the assistant
+    /// and the Duplicates-page impact panel always report the same analysis.
+    /// </summary>
+    private async Task<string> PreviewImpactAsync(string path, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path))
             return "Error: path is required";
 
-        if (!File.Exists(path))
-            return $"Error: file not found: {path}";
+        var report = await _scanner.GetDependencyReportAsync(path, ct);
+        if (report == null)
+            return $"Error: could not analyze '{path}' — the scanner backend is unavailable or the path is invalid.";
 
-        var info = new FileInfo(path);
-        var dir = info.Directory;
-
-        var siblings = dir?.EnumerateFiles()
-            .Where(f => f.Name != info.Name && f.Length == info.Length)
-            .Select(f => new { f.Name, SizeMB = Math.Round(f.Length / (1024.0 * 1024), 2) })
-            .ToList() ?? new();
-
-        // Try to detect hardlinks via fsutil (Windows-specific)
-        int hardlinkCount = 1;
-        bool hardlinkCountUnknown = false;
-        try
-        {
-            var psi = ProcessRunner.CreateCliStartInfo("fsutil", new[] { "hardlink", "list", path });
-            var result = await ProcessRunner.RunAsync(psi, ct, TimeSpan.FromSeconds(5));
-            hardlinkCount = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
-        }
-        catch { hardlinkCount = -1; hardlinkCountUnknown = true; }
-
-        return JsonSerializer.Serialize(new
-        {
-            path = info.FullName,
-            size_mb = Math.Round(info.Length / (1024.0 * 1024.0), 2),
-            hardlink_count = hardlinkCount,
-            hardlink_count_unknown = hardlinkCountUnknown,
-            sibling_files_same_size = siblings.Count,
-            siblings = siblings.Take(10).ToList(),
-            impact = hardlinkCountUnknown
-                ? "Hardlink count could not be determined. Verify manually before deleting."
-                : hardlinkCount > 1
-                    ? "CAUTION: File has hardlinks. Deleting may affect other references."
-                    : siblings.Count > 0
-                        ? $"There are {siblings.Count} other files with the same size. Verify these are truly duplicates before deleting."
-                        : "No obvious duplicates or hardlinks detected."
-        }, s_json);
+        return JsonSerializer.Serialize(report, s_json);
     }
 
     private static async Task<string> MoveToTrashAsync(string path, CancellationToken ct)

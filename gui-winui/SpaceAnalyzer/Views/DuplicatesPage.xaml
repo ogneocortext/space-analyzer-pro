@@ -78,6 +78,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Spacing="{StaticResource Space.XS}">
                                         <TextBlock Text="{x:Bind VM.ImpactRelatedCount, Mode=OneWay}" Style="{StaticResource Type.StatValue}"/>
@@ -94,6 +95,10 @@
                                     <StackPanel Grid.Column="3" Spacing="{StaticResource Space.XS}">
                                         <TextBlock Text="{x:Bind VM.ImpactSymlinkSourceCount, Mode=OneWay}" Style="{StaticResource Type.StatValue}"/>
                                         <TextBlock Text="Symlink src" Style="{StaticResource Type.StatLabel}"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4" Spacing="{StaticResource Space.XS}">
+                                        <TextBlock Text="{x:Bind VM.ImpactDuplicateCount, Mode=OneWay}" Style="{StaticResource Type.StatValue}"/>
+                                        <TextBlock Text="Dupes?" Style="{StaticResource Type.StatLabel}"/>
                                     </StackPanel>
                                 </Grid>
                                 <ItemsRepeater ItemsSource="{x:Bind VM.ImpactSiblingFiles, Mode=OneWay}" Margin="0,8,0,0">

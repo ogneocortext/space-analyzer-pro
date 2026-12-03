@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -23,10 +23,20 @@ pub struct DependencyReport {
     pub target_modified: String,
     pub is_symlink: bool,
     pub symlink_target: Option<String>,
-    pub hardlink_count: u64,
+    /// Siblings matching the target's size AND modified timestamp —
+    /// *candidates* for duplicates or hardlinks. This is a heuristic, not a
+    /// verified NTFS link count (`GetFileInformationByHandle` is not exposed
+    /// by std), so consumers must treat it as "possible", never "confirmed".
+    pub potential_duplicate_count: u64,
     pub same_stem_files: Vec<RelatedFile>,
+    /// Plain directory neighbors, listed for context only. Deleting the
+    /// target never affects them, so they are excluded from `total_related`
+    /// and the impact rating.
     pub sibling_files: Vec<RelatedFile>,
     pub symlink_sources: Vec<RelatedFile>,
+    /// Files whose relationship to the target is severed or orphaned by
+    /// deletion: same-stem pairs, symlinks pointing here, and potential
+    /// duplicates. Plain siblings are not counted.
     pub total_related: usize,
     pub summary: String,
 }
@@ -40,39 +50,13 @@ fn format_modified(meta: &fs::Metadata) -> String {
         .unwrap_or_default()
 }
 
-fn paired_extensions_map() -> &'static HashMap<&'static str, Vec<&'static str>> {
-    use std::sync::OnceLock;
-    static MAP: OnceLock<HashMap<&str, Vec<&str>>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut m = HashMap::new();
-        m.insert("mp4", vec!["srt", "sub", "idx", "mkv", "avi", "jpg", "nfo"]);
-        m.insert("mkv", vec!["srt", "sub", "idx", "mp4", "avi", "jpg", "nfo"]);
-        m.insert("html", vec!["css", "js", "json", "png", "jpg", "svg"]);
-        m.insert("htm", vec!["css", "js", "json", "png", "jpg", "svg"]);
-        m.insert("cpp", vec!["hpp", "h", "c", "hxx"]);
-        m.insert("hpp", vec!["cpp", "c", "h", "hxx"]);
-        m.insert("c", vec!["h", "hpp"]);
-        m.insert("h", vec!["c", "cpp", "hpp"]);
-        m.insert("py", vec!["pyc", "pyd", "pyw", "ipynb", "txt", "json"]);
-        m.insert("tex", vec!["pdf", "aux", "log", "bbl", "blg", "bib"]);
-        m.insert("pdf", vec!["tex", "docx", "doc", "txt"]);
-        m.insert("docx", vec!["pdf", "doc", "txt"]);
-        m.insert("zip", vec!["zip", "rar", "7z", "tar", "gz"]);
-        m.insert("jpg", vec!["raw", "nef", "cr2", "dng", "png", "xmp"]);
-        m.insert("raw", vec!["jpg", "nef", "cr2", "dng", "xmp"]);
-        m.insert("blend", vec!["png", "jpg", "exr", "tga", "fbx", "obj"]);
-        m.insert("psd", vec!["jpg", "png", "tiff"]);
-        m.insert("iso", vec!["cue", "img", "mds"]);
-        m.insert("flac", vec!["cue", "log", "jpg", "png"]);
-        m.insert("md", vec!["html", "pdf", "json", "yaml", "yml"]);
-        m
-    })
-}
-
 /// Analyze file dependencies for a given path
 pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
     let target_path = PathBuf::from(path);
-    let target_exists = target_path.exists();
+    // symlink_metadata (not exists()) so a dangling symlink still reports as
+    // existing — the link itself is real even when its target is gone.
+    let symlink_meta = fs::symlink_metadata(&target_path).ok();
+    let target_exists = symlink_meta.is_some();
 
     let mut report = DependencyReport {
         target_path: path.to_string(),
@@ -82,7 +66,7 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
         target_modified: String::new(),
         is_symlink: false,
         symlink_target: None,
-        hardlink_count: 0,
+        potential_duplicate_count: 0,
         same_stem_files: Vec::new(),
         sibling_files: Vec::new(),
         symlink_sources: Vec::new(),
@@ -100,24 +84,32 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
         return report;
     }
 
-    let metadata = match fs::metadata(&target_path) {
-        Ok(m) => m,
-        Err(e) => {
-            report.summary = format!("Cannot read file metadata: {}", e);
-            return report;
-        }
-    };
-
-    let symlink_meta = fs::symlink_metadata(&target_path).ok();
-    report.target_size = metadata.len();
-    report.target_modified = format_modified(&metadata);
     report.is_symlink = symlink_meta.is_some_and(|m| m.file_type().is_symlink());
-
     if report.is_symlink {
         if let Ok(target) = fs::read_link(&target_path) {
             report.symlink_target = Some(target.to_string_lossy().to_string());
         }
     }
+
+    // fs::metadata follows links, so for a symlink this yields the TARGET's
+    // size/mtime — the right values for duplicate detection.
+    let metadata = match fs::metadata(&target_path) {
+        Ok(m) => m,
+        Err(e) => {
+            report.summary = if report.is_symlink {
+                format!(
+                    "This is a symlink whose target cannot be read (dangling or inaccessible): {}",
+                    e
+                )
+            } else {
+                format!("Cannot read file metadata: {}", e)
+            };
+            return report;
+        }
+    };
+
+    report.target_size = metadata.len();
+    report.target_modified = format_modified(&metadata);
 
     let Some(parent) = target_path.parent() else {
         return report;
@@ -145,13 +137,6 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
         .and_then(|s| s.to_str())
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
-    let target_extension = target_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_lowercase())
-        .unwrap_or_default();
-    let target_stem_lower = target_path.file_stem().map(|s| s.to_ascii_lowercase());
-
     // Track paths already added to avoid duplicates
     let mut added_paths: HashSet<String> = HashSet::new();
 
@@ -170,7 +155,7 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
                 .zip(metadata.modified().ok())
                 .is_some_and(|(a, b)| a == b)
         {
-            report.hardlink_count += 1;
+            report.potential_duplicate_count += 1;
             report.sibling_files.push(RelatedFile {
                 path: entry_path_str.clone(),
                 relation: "Potential duplicate (same size + modified time)".to_string(),
@@ -232,21 +217,6 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
             }
         }
 
-        // --- Extension-based pair (same stem, known paired ext) ---
-        if let Some(paired_exts) = paired_extensions_map().get(target_extension.as_str()) {
-            if paired_exts.contains(&ext.as_str())
-                && entry_path.file_stem().map(|s| s.to_ascii_lowercase()) == target_stem_lower
-            {
-                report.sibling_files.push(RelatedFile {
-                    path: entry_path_str.clone(),
-                    relation: format!("Potential related file type: .{}", ext),
-                    size: e_meta.len(),
-                    modified: format_modified(e_meta),
-                });
-                continue;
-            }
-        }
-
         // --- Default: sibling file (same directory) ---
         report.sibling_files.push(RelatedFile {
             path: entry_path_str,
@@ -262,45 +232,49 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
         report.sibling_files.retain(|f| seen.insert(f.path.clone()));
     }
 
-    report.total_related =
-        report.same_stem_files.len() + report.sibling_files.len() + report.symlink_sources.len();
+    // Impact-relevant relations only: same-stem pairs, symlinks pointing
+    // here, and potential duplicates. Plain siblings are context, not
+    // relations — deleting a file never affects them.
+    report.total_related = report.same_stem_files.len()
+        + report.symlink_sources.len()
+        + report.potential_duplicate_count as usize;
 
     // Build summary
     let mut summary_parts = Vec::new();
 
     if report.is_symlink {
         summary_parts.push(format!(
-            "🔗 This file is a symlink pointing to: {}",
+            "🔗 This file is a symlink → {}. Deleting it removes the link only; the target file is untouched.",
             report.symlink_target.as_deref().unwrap_or("unknown")
         ));
     }
-    if report.hardlink_count > 0 {
+    if report.potential_duplicate_count > 0 {
         summary_parts.push(format!(
-            "🔗 {} potential duplicate(s) found (same size + modified time) — may share disk data",
-            report.hardlink_count
+            "📄 {} potential duplicate(s) found (same size + modified time) — possibly hardlinks or copies",
+            report.potential_duplicate_count
         ));
     }
     if !report.same_stem_files.is_empty() {
         summary_parts.push(format!(
-            "📎 Found {} file(s) sharing the same name stem (different extension)",
+            "📎 Found {} file(s) sharing the same name stem (different extension) — may be orphaned",
             report.same_stem_files.len()
         ));
     }
     if !report.symlink_sources.is_empty() {
         summary_parts.push(format!(
-            "🔗 Found {} symlink(s) pointing to this file",
+            "⚠ {} symlink(s) point to this file — they will break if it is deleted",
             report.symlink_sources.len()
         ));
     }
     if !report.sibling_files.is_empty() {
         summary_parts.push(format!(
-            "📁 Found {} sibling file(s) in the same directory",
+            "📁 {} sibling file(s) in the same directory (context only — not affected by deletion)",
             report.sibling_files.len()
         ));
     }
     if report.total_related == 0 {
         summary_parts
-            .push("✅ No related files detected — this file appears isolated.".to_string());
+            .push("✅ No related files — deleting this file affects nothing else.".to_string());
     } else {
         let impact = if report.total_related > 10 {
             "HIGH"
@@ -310,16 +284,8 @@ pub fn analyze_file_dependencies(path: &str) -> DependencyReport {
             "LOW"
         };
         summary_parts.push(format!(
-            "⚠  Impact assessment: {} ({}) — deleting this file would affect {} other file(s)",
-            impact,
-            if report.total_related > 10 {
-                "many related files"
-            } else if report.total_related > 3 {
-                "several related files"
-            } else {
-                "few or no related files"
-            },
-            report.total_related
+            "⚠  Impact assessment: {} — {} related file(s) found (see breakdown above)",
+            impact, report.total_related
         ));
     }
 
@@ -351,5 +317,31 @@ mod tests {
         assert!(report.target_exists);
         assert!(report.target_is_dir);
         assert_eq!(report.total_related, 0);
+    }
+
+    #[test]
+    fn test_plain_siblings_do_not_count_toward_impact() {
+        // Regression: every file in the same directory used to inflate
+        // total_related, so any file in a crowded folder reported HIGH impact.
+        let dir =
+            std::env::temp_dir().join(format!("sa-file-relations-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target.bin");
+        fs::write(&target, vec![7u8; 2048]).unwrap();
+        // 15 unrelated siblings — none share size+mtime or stem.
+        for i in 0..15 {
+            fs::write(dir.join(format!("noise_{i}.txt")), format!("noise {i}")).unwrap();
+        }
+        // One same-stem file — the only impact-relevant relation.
+        fs::write(dir.join("target.srt"), "subs").unwrap();
+
+        let report = analyze_file_dependencies(target.to_str().unwrap());
+        assert_eq!(report.same_stem_files.len(), 1);
+        assert_eq!(report.potential_duplicate_count, 0);
+        assert_eq!(report.total_related, 1, "siblings must not inflate impact");
+        assert!(report.sibling_files.len() >= 15);
+        assert!(report.summary.contains("context only"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -73,10 +73,10 @@ pub fn assess_file(path: &str, size: u64) -> OriginAssessment {
             related.push(format!("symlink → {t}"));
         }
     }
-    if dep.hardlink_count > 0 {
+    if dep.potential_duplicate_count > 0 {
         related.push(format!(
-            "{} hardlink/duplicate candidate(s) — deleting one copy keeps the data",
-            dep.hardlink_count
+            "{} possible duplicate(s) (same size + timestamp) — deleting one copy may keep the data",
+            dep.potential_duplicate_count
         ));
     }
     for f in dep.same_stem_files.iter().take(5) {
