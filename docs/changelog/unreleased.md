@@ -26,6 +26,14 @@
   `scan-engine` and carried through `ScanReport` (`gui_common.rs`) and
   `scan_directory`/`from_shared`.
 
+### Fixed
+- **`system hibernate` preview saw 0 savings on real systems**: `hiberfil.sys`
+  carries SYSTEM-only ACLs, so `Path::metadata()` fails for non-elevated callers
+  and the preview reported "hiberfil.sys not found" while the file held ~12.7 GB.
+  The preview now enumerates `C:\` and reads the `DirEntry` metadata, which uses
+  the `WIN32_FIND_DATA` already returned by the directory listing (it carries the
+  size) and never opens the file.
+
 ### Verified
 - `cargo build --bin space-analyzer-cli` ✅; `cargo clippy -p scan-engine` ✅
 - Synthetic-tree test: a junction to a sibling dir is listed under LINKS SKIPPED

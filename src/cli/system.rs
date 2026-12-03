@@ -286,9 +286,24 @@ fn run_hibernate(
 }
 
 fn hibernate_preview(output_format: crate::cli::args::OutputFormat) -> AppResult<()> {
-    // Best-effort: check if hiberfil.sys exists to estimate savings.
-    let hiberfil = std::path::Path::new(r"C:\hiberfil.sys");
-    let size = hiberfil.metadata().map(|m| m.len()).unwrap_or(0);
+    // hiberfil.sys carries SYSTEM-only ACLs, so Path::metadata() fails for
+    // non-elevated callers and the preview would report 0 savings while the
+    // file actually holds several GB. Enumerating C:\ and reading the
+    // DirEntry's metadata uses the WIN32_FIND_DATA already retrieved by the
+    // directory listing (it carries the file size) and does not open the file.
+    let size = std::fs::read_dir(r"C:\\")
+        .ok()
+        .and_then(|mut rd| {
+            rd.find(|e| {
+                e.as_ref()
+                    .map(|d| d.file_name() == "hiberfil.sys")
+                    .unwrap_or(false)
+            })
+            .and_then(|e| e.ok())
+            .and_then(|d| d.metadata().ok())
+            .map(|m| m.len())
+        })
+        .unwrap_or(0);
     let mut errors: Vec<String> = Vec::new();
     if size == 0 {
         errors.push("hiberfil.sys not found — hibernation may already be off".to_string());
